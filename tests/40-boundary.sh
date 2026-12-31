@@ -137,3 +137,98 @@ t_X05() {
 	expect_ok "back to one partition" op "$DEV" mkpart 0
 	expect_ok "disable can-partitions" op "$DEV" clearbool 0x400
 }
+
+# --------------------------------------------------------------------------
+# X06, X07: fixed-block writes at the end of the medium.
+#
+# Both need to know exactly where the tape ends, so they use scsi_debug: one
+# partition of 10000 blocks (TAPE_UNITS), the last one kept for end of data,
+# and early warning when block 9980 is written.  They work in 512-byte blocks
+# from block 9960.  MTIOCPOS then tells how many blocks really reached the
+# tape, whatever write() returned.
+# --------------------------------------------------------------------------
+EOM_BS=512
+EOM_START=9960		# below early warning, 39 blocks before the end
+EOM_END=9999		# position when the tape is full
+
+# _eom_session <session steps...>: run the steps in fixed-block mode, then put
+# the drive back in variable mode.  Results of the session are in E[].
+_eom_session() {
+	local k args=()
+	for k in "$@"; do args+=(--step "$k"); done
+	layout_dirty "tape filled in fixed-block mode"
+	tc session "$DEV" "${args[@]}"
+	declare -gA E=()
+	for k in "${!R[@]}"; do E[$k]=${R[$k]}; done
+	expect_ok "rewind" op "$DEV" rewind
+	expect_ok "setblk 0" op "$DEV" setblk 0
+	[[ ${E[errno]} == 0 ]] || abort_test "cannot open $DEV (${E[errno]})"
+}
+
+tt_register X06 boundary sdebug "fixed blocks: overflow inside earlier buffered data is EIO, not a byte count"
+t_X06() {
+	local opts bufsz
+	tc sysattr "$DEV" options
+	opts=${R[value]:-0}
+	(( (opts & 0x5) == 0x5 )) ||
+		skip_test "needs the st options buffer-writes and read-ahead (options=$opts)"
+	bufsz=$(cat $ST_DRV/fixed_buffer_size 2>/dev/null)
+	[[ $bufsz == 32768 ]] ||
+		skip_test "needs the default 32768-byte st fixed buffer (fixed_buffer_size=${bufsz:-?})"
+
+	# st holds fixed-block writes in its buffer only without direct I/O.  A
+	# read that is not a multiple of the block size turns direct I/O off for
+	# the rest of this open (st_read()); whether the read itself succeeds
+	# does not matter.
+	#
+	# 48 blocks are left in the 64-block st buffer.  The next write adds 16
+	# of its 96 blocks and st writes the full buffer: 39 blocks fit, 25 do
+	# not.  25 is more than the 16 of this write, so data that an earlier
+	# write() acknowledged is lost, and nothing of this write is on tape.
+	step "48 blocks buffered 39 blocks before the end of the tape, then a 96-block write"
+	_eom_session op:rewind op:setblk:$EOM_BS rbytes:100 op:rewind \
+		wbytes:$((EOM_START * EOM_BS)) tell \
+		wbytes:$((48 * EOM_BS)) wbytes:$((96 * EOM_BS)) \
+		wbytes:$EOM_BS tell
+
+	check_eq "${E[step6_errno]}:${E[step6_block]}" "0:$EOM_START" "positioned at block $EOM_START" ||
+		abort_test "not at the expected position, the rest of the test means nothing"
+	check_eq "${E[step7_errno]}:${E[step7_bytes]}" "0:$((48 * EOM_BS))" "48 blocks accepted into the st buffer" ||
+		abort_test "the write was not buffered, the rest of the test means nothing"
+	check_eq "${E[step10_block]}" $EOM_END "tape is full: 39 of the 48 buffered blocks written, none of the next write"
+
+	if [[ ${E[step8_errno]} == 0 ]]; then
+		fail "write that lost buffered data returned ${E[step8_bytes]} bytes although none of them is on tape: st_write() subtracts do_count twice (needs the st_write() EOM residual fix, linux-scsi Dec 2026)"
+	else
+		check_eq "${E[step8_errno]}" EIO "write that lost buffered data fails with EIO"
+	fi
+	check_eq "${E[step9_errno]}" EIO "the next write fails with EIO too"
+}
+
+tt_register X07 boundary sdebug "fixed blocks: byte counts at early warning and end of tape match what is on tape"
+t_X07() {
+	local opts
+	tc sysattr "$DEV" options
+	opts=${R[value]:-0}
+	# Without buffering every write() goes to the tape at once, with or
+	# without direct I/O, so its return value can be compared with MTIOCPOS.
+	expect_ok "buffer-writes off" op "$DEV" clearbool 0x1 || return
+	step "write across early warning, then past the end of the tape"
+	_eom_session op:rewind op:setblk:$EOM_BS \
+		wbytes:$((EOM_START * EOM_BS)) tell \
+		wbytes:$((24 * EOM_BS)) tell \
+		wbytes:$EOM_BS tell \
+		wbytes:$((40 * EOM_BS)) tell
+	if (( opts & 0x1 )); then
+		expect_ok "buffer-writes on" op "$DEV" setbool 0x1
+	fi
+
+	check_eq "${E[step4_errno]}:${E[step4_block]}" "0:$EOM_START" "positioned at block $EOM_START" ||
+		abort_test "not at the expected position, the rest of the test means nothing"
+	check_eq "${E[step5_errno]}:${E[step5_bytes]}" "0:$((24 * EOM_BS))" "write across early warning returns all 24 blocks"
+	check_eq "${E[step6_block]}" $((EOM_START + 24)) "24 blocks are on tape"
+	check_eq "${E[step7_errno]}" ENOSPC "the next write reports early warning (ENOSPC)"
+	check_eq "${E[step8_block]}" $((EOM_START + 24)) "that write put nothing on tape"
+	check_eq "${E[step9_errno]}:${E[step9_bytes]}" "0:$((15 * EOM_BS))" "40-block write with room for 15 returns 15 blocks"
+	check_eq "${E[step10_block]}" $EOM_END "15 blocks are on tape"
+}

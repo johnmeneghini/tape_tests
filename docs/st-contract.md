@@ -53,6 +53,8 @@ after st has sent a command that saw the unit attention (R06).
 | MTCOMPRESSION changes DCE in mode page 0x0f; EIO if the page is missing or DCC=0 | `st_compression()` | B10 |
 | After MTEOM the first read fails with EIO | `st_read()` (`eof >= ST_EOD_1`) | X02 |
 | Writing at end of medium fails with ENOSPC and reports EOT in MTIOCGET | `st_write()`, `st_ioctl()` | X01 |
+| Fixed blocks: a write across early warning returns its full count and the next one fails with ENOSPC; a write cut short by the end of the tape returns the bytes that are on tape | `st_write()` | X07 |
+| Fixed blocks: if data buffered by an earlier write is lost at the end of the tape, `write()` fails with EIO, and so does every write after it | `st_write()` (`ST_EOM_ERROR`) | X06 |
 
 ## Positioning
 

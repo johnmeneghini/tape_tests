@@ -5,7 +5,7 @@ positioning, and above all how st behaves when the device is reset or SCSI
 error handling intervenes.  Every test that touches the tape ends by reading
 the whole tape back and comparing it byte for byte with what should be there.
 
-This manual covers version 2.25.
+This manual covers version 2.28.
 
 1. [Requirements](#1-requirements)
 2. [Quick start](#2-quick-start)
@@ -394,6 +394,14 @@ differently (R10.bot sees 0:0 after a reset at BOT), and tapetest notes it.
 | X03 | reset while in partition 1: rewind returns to partition 1 and its data is intact |
 | X05 | write in partition 0, switch to 1, MTLOAD on the same file: no filemark written at the beginning of partition 0 |
 | X04 | MTLOAD while in partition 1: st records partition 0, and a later MTSETPART 1 really switches back |
+| X06 | scsi_debug, fixed blocks: when the tape ends inside data st had buffered from an earlier write, the write that finds out fails with EIO instead of returning a byte count, and so does the next one |
+| X07 | scsi_debug, fixed blocks: the byte counts returned at early warning and at the end of the tape match the number of blocks on tape |
+
+X06 fails on a kernel without the `st_write()` EOM residual fix (linux-scsi,
+December 2026): `st_write()` subtracted the size of the chunk twice and
+returned 16384 bytes for a write of which nothing reached the tape.  It is a
+real failure, not a known behaviour to ignore, and shows whether a kernel has
+the fix.
 
 ### hotplug (scsi_debug)
 
