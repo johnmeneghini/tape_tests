@@ -1,5 +1,35 @@
 # Changes
 
+## 2.28
+
+Two scsi_debug tests for fixed-block writes at the end of the tape, which no
+test covered (X01 writes variable blocks):
+
+* X06: the tape ends inside data that st had buffered from an earlier
+  write.  The write that finds out must fail with EIO.  st_write()
+  subtracted the size of the chunk twice and could return a byte count
+  instead (16384 for a 48 KiB write of which nothing reached the tape).
+  This test fails on kernels without the st_write() EOM residual fix
+  (linux-scsi, December 2026).
+* X07: the byte counts returned by the write that crosses early warning and
+  by the one cut short by the end of the tape match the number of blocks on
+  tape (MTIOCPOS).
+* tapectl session: new steps `rbytes:<n>`, `wbytes:<n>` and `tell`, which
+  report the byte count or block number of the step.
+
+## 2.27
+
+* The console loglevel is lowered to 1 for the run and restored at exit
+  (normal exit, Ctrl-C, harness error).  printk writes to the console
+  synchronously, and with st debugging on each over-length variable-mode
+  read logs its ILI check condition: on an HP LTO-5 with a serial console
+  (RHEL 8) the over-length reads in B04 and B12 ran at 8 reads/s instead
+  of 273, so B12 alone took hours.  The ring buffer and journald still get
+  every message and the per-test log checks are unchanged.  The run header
+  has a new `console:` line.  `--keep-console` (also accepted by
+  release-check) leaves the level alone and, with debugging on and a level
+  above 5, notes that B04/B12 will be slow.
+
 ## 2.26
 
 * R07 and R16 no longer abort the run when an LU reset fails.  Both start

@@ -919,6 +919,18 @@ def cmd_modesense(a):
 #   signal:FILE       create FILE     wait:FILE  wait for FILE (600 s)
 # --------------------------------------------------------------------------
 def cmd_session(a):
+    """Run several steps on one open file descriptor.
+
+    op:<name>[:<count>]   MTIOCTOP
+    read                  read(bs)
+    write[:<n>]           n writes of bs bytes
+    rbytes:<n>            one read() of n bytes   -> stepN_bytes
+    wbytes:<n>            one write() of n bytes  -> stepN_bytes
+    tell                  MTIOCPOS                -> stepN_block
+    signal:<f>, wait:<f>  create / wait for a file
+
+    A step that fails is recorded in stepN_errno; the next step still runs.
+    stepN_bytes is what the system call returned, 0 if it failed."""
     try:
         t = open_tape(a.dev)
     except OSError as ex:
@@ -928,6 +940,8 @@ def cmd_session(a):
     for i, st in enumerate(a.step, 1):
         kind, _, rest = st.partition(":")
         e = 0
+        if kind in ("rbytes", "wbytes"):
+            res["step%d_bytes" % i] = 0
         try:
             if kind == "op":
                 name, _, cnt = rest.partition(":")
@@ -937,6 +951,12 @@ def cmd_session(a):
             elif kind == "write":
                 for n in range(int(rest or 1)):
                     t.write(bytes([n & 0xff]) * a.bs)
+            elif kind == "rbytes":
+                res["step%d_bytes" % i] = len(t.read(int(rest)))
+            elif kind == "wbytes":
+                res["step%d_bytes" % i] = t.write(bytes(int(rest)))
+            elif kind == "tell":
+                res["step%d_block" % i] = t.tell()
             elif kind == "signal":
                 touch(rest, "1")
             elif kind == "wait":

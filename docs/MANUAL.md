@@ -5,7 +5,7 @@ positioning, and above all how st behaves when the device is reset or SCSI
 error handling intervenes.  Every test that touches the tape ends by reading
 the whole tape back and comparing it byte for byte with what should be there.
 
-This manual covers version 2.25.
+This manual covers version 2.28.
 
 1. [Requirements](#1-requirements)
 2. [Quick start](#2-quick-start)
@@ -140,6 +140,7 @@ Options:
 | `--no-st-debug` | reload st with `debug_flag=0`: clean state and stinit, but a quiet kernel log |
 | `--no-stinit` | skip stinit; `scsi2logical` is still enforced |
 | `--st-debug` | with `--no-reload-st`: set `debug_flag` at runtime |
+| `--keep-console` | leave the console loglevel alone (see below) |
 
 **The reload fails if any process holds a tape node open**, including a
 second path to the same drive.  The error names the holding PIDs.
@@ -148,6 +149,21 @@ second path to the same drive.  The error names the holding PIDs.
 If the ring buffer wraps, a message could fall out before the per-test scan
 reads it.  Consider `log_buf_len=16M` on the kernel command line; journald
 keeps the complete log regardless.
+
+**Console loglevel**: printk writes to the console synchronously, so the
+task that logs waits for the console.  With st debugging on, every read
+that ends in a check condition (ILI on an over-length variable-mode read,
+filemark, EOD) logs several lines, and on a serial console that becomes the
+limit: on an HP LTO-5 the over-length reads in B04 and B12 ran at 8 reads/s
+instead of 273, turning B12 into a multi-hour test.  tapetest therefore
+lowers the console loglevel to 1 for the run (`console:` in the run header
+shows the change) and restores it at exit, including after Ctrl-C or a
+harness error.  Nothing is lost: the ring buffer and journald get every
+message, and the per-test log checks read the ring buffer.  Use
+`--keep-console` when watching a serial console live; with debugging on and
+a console loglevel above 5 the run then prints a note that B04/B12 will be
+slow.  A run killed with SIGKILL cannot restore the level: reset it with
+`dmesg -n <level>` (the original level is in `<results>/restore/console_loglevel`).
 
 ### stinit.conf
 
@@ -378,6 +394,14 @@ differently (R10.bot sees 0:0 after a reset at BOT), and tapetest notes it.
 | X03 | reset while in partition 1: rewind returns to partition 1 and its data is intact |
 | X05 | write in partition 0, switch to 1, MTLOAD on the same file: no filemark written at the beginning of partition 0 |
 | X04 | MTLOAD while in partition 1: st records partition 0, and a later MTSETPART 1 really switches back |
+| X06 | scsi_debug, fixed blocks: when the tape ends inside data st had buffered from an earlier write, the write that finds out fails with EIO instead of returning a byte count, and so does the next one |
+| X07 | scsi_debug, fixed blocks: the byte counts returned at early warning and at the end of the tape match the number of blocks on tape |
+
+X06 fails on a kernel without the `st_write()` EOM residual fix (linux-scsi,
+December 2026): `st_write()` subtracted the size of the chunk twice and
+returned 16384 bytes for a write of which nothing reached the tape.  It is a
+real failure, not a known behaviour to ignore, and shows whether a kernel has
+the fix.
 
 ### hotplug (scsi_debug)
 
@@ -676,6 +700,7 @@ even if an earlier one failed, so one report shows the whole picture.
 | `--stress N` | add the stress stage |
 | `--allow-bus-reset`, `--allow-host-reset`, `--allow-link-reset` | passed to the hardware stages |
 | `--no-st-debug` | reload st with `debug_flag=0` in every stage (much quieter kernel log) |
+| `--keep-console` | leave the console loglevel alone in every stage |
 | `--luns N` | scsi_debug LUNs (default 2) |
 | `--skip STAGE` | skip a stage (repeatable) |
 | `--compare DIR` | a previous release-check directory; per-test verdict changes are listed |
